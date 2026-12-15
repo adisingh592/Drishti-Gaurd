@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[1]  # inference-worker/
+PROJECT_ROOT = REPO_ROOT.parent  # drishti-guard/ (true repo root)
 AI_MODELS_ROOT = REPO_ROOT / "ai_models"
 
 # Canonical Phase 1 source — never modified by setup
@@ -16,6 +17,6 @@ MODEL_C_ROOT = AI_MODELS_ROOT / "Model_C_TrafficMonitoring"
 MODEL_D_ROOT = AI_MODELS_ROOT / "Model_D_SafetyMonitoring"
 MASTER_ROOT = AI_MODELS_ROOT / "MasterDetectionEngine"
 
-UPLOADS_ROOT = REPO_ROOT / "uploads"
-REPORTS_ROOT = REPO_ROOT / "reports"
-DOCS_ROOT = REPO_ROOT / "docs"
+UPLOADS_ROOT = PROJECT_ROOT / "uploads"
+REPORTS_ROOT = PROJECT_ROOT / "reports"
+DOCS_ROOT = PROJECT_ROOT / "docs"

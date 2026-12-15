@@ -1,6 +1,6 @@
 # ==============================================================================
 #  DrishtiGuard — root .gitignore
-#  Covers: frontend/ (Node/Vite), backend/ (FastAPI), ai_models/, ml/ (YOLO)
+#  Covers: dashboard/ (Node/Vite), inference-worker/ (FastAPI, ai_models/, ml/)
 #  Rule of thumb: commit source, configs, docs and *.example files;
 #  never commit secrets, dependencies, datasets, weights, runs or user uploads.
 # ==============================================================================
@@ -110,7 +110,7 @@ labels.cache
 *.joblib
 **/weights/
 **/exports/
-ml/models/
+inference-worker/ml/models/
 
 # ------------------------------------------------------------------------------
 # ML — training runs, experiment trackers, checkpoints
@@ -120,19 +120,19 @@ runs/
 wandb/
 mlruns/
 lightning_logs/
-ai_models/checkpoints/*
-!ai_models/checkpoints/README.md
+inference-worker/ai_models/checkpoints/*
+!inference-worker/ai_models/checkpoints/README.md
 
 # ------------------------------------------------------------------------------
 # Application data (user uploads, generated reports, local DB store)
 # ------------------------------------------------------------------------------
-backend/data/
+inference-worker/data/
 uploads/*
 !uploads/.gitkeep
 reports/*
 !reports/.gitkeep
-ml/reports/*
-!ml/reports/.gitkeep
+inference-worker/ml/reports/*
+!inference-worker/ml/reports/.gitkeep
 
 # Media files produced at runtime (screenshots under docs/ are kept)
 *.mp4
@@ -191,5 +191,5 @@ desktop.ini
 *.cmd
 
 # Unused design-export components (never imported; deps not installed)
-frontend/src/app/components/ui/
-frontend/src/app/components/figma/
+dashboard/src/app/components/ui/
+dashboard/src/app/components/figma/

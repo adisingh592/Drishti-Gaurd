@@ -5,7 +5,7 @@ FastAPI surveillance video analysis API with YOLOv11, ByteTrack, crowd density, 
 ## Setup
 
 ```bash
-cd backend
+cd inference-worker
 python -m venv .venv
 .venv\Scripts\activate   # Windows
 pip install -r requirements.txt

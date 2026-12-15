@@ -1,6 +1,6 @@
 # DrishtiGuard — Frontend
 
-React 19 + Vite 6 + Tailwind CSS v4 web app for DrishtiGuard. It talks to the FastAPI backend in [`../backend`](../backend) through the `/api` proxy.
+React 19 + Vite 6 + Tailwind CSS v4 web app for DrishtiGuard. It talks to the FastAPI inference worker in [`../inference-worker`](../inference-worker) through the `/api` proxy.
 
 ## Run
 

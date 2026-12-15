@@ -11,16 +11,16 @@ import numpy as np
 from app.config import get_settings
 from app.services.yolo_detector import FrameDetection
 
-_REPO_ROOT = Path(__file__).resolve().parents[3]
-if str(_REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(_REPO_ROOT))
+_WORKER_ROOT = Path(__file__).resolve().parents[2]
+if str(_WORKER_ROOT) not in sys.path:
+    sys.path.insert(0, str(_WORKER_ROOT))
 
 _engine = None
 
 
 def _ensure_model_a_weights() -> None:
-    setup_script = _REPO_ROOT / "ai_models" / "setup_models.py"
-    model_a = _REPO_ROOT / "ai_models" / "Model_A_SecurityThreats" / "weights" / "best.pt"
+    setup_script = _WORKER_ROOT / "ai_models" / "setup_models.py"
+    model_a = _WORKER_ROOT / "ai_models" / "Model_A_SecurityThreats" / "weights" / "best.pt"
     if not model_a.exists() and setup_script.exists():
         import runpy
 

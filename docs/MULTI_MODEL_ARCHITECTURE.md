@@ -28,7 +28,7 @@ See each folder’s `config/model.yaml` and `training/README.md`. Training scrip
 
 ## Backend
 
-- `USE_MASTER_ENGINE=true` in `backend/.env`
+- `USE_MASTER_ENGINE=true` in `inference-worker/.env`
 - `app/services/master_detection_adapter.py` bridges FastAPI to `ai_models/`
 
 ## Threat levels

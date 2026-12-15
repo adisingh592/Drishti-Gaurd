@@ -26,6 +26,7 @@ from app.services.risk_scorer import calculate_risk_score
 from app.services.screenshot_generator import capture_screenshot
 from app.services.summary_generator import generate_summary
 from app.services.threat_engine import build_detection_records, generate_threat_events
+from app.services.timing import PipelineTimingReport, now as timing_now
 from app.services.vehicle_tracker import analyze_vehicles
 from app.services.weapon_detector import WeaponDetector
 from app.services.yolo_detector import FrameDetection, YOLODetector
@@ -99,12 +100,22 @@ async def run_analysis_pipeline(
     sampled_total = max(1, total_frames // sample)
     frame_idx = 0
 
+    # Baseline timing (Phase 0): "camera" is the video source being analysed —
+    # there is no live multi-camera ingestion yet, so one source == this upload.
+    timing = PipelineTimingReport(source_id=upload_id)
+    capture_times: dict[int, float] = {}
+
     loop = asyncio.get_event_loop()
 
     def process_batch() -> list[FrameDetection]:
         frames_copy = frames_batch.copy()
         nums_copy = nums_batch.copy()
+        inference_start = timing_now()
         dets = detector.detect_batch(frames_copy, nums_copy, fps)
+        inference_elapsed = timing_now() - inference_start
+        per_frame_latency = inference_elapsed / max(1, len(nums_copy))
+        for _ in nums_copy:
+            timing.inference_latency.add(per_frame_latency)
         if weapon_detector and weapon_detector.is_active:
             person_boxes: list[list[tuple[float, float, float, float]]] = []
             for frame, fn in zip(frames_copy, nums_copy):
@@ -120,6 +131,7 @@ async def run_analysis_pipeline(
             del frame_cache[oldest]
         frame_cache[fn] = img
 
+    loop_start = timing_now()
     while True:
         ret, frame = cap.read()
         if not ret:
@@ -127,6 +139,7 @@ async def run_analysis_pipeline(
         if frame_idx % sample == 0:
             frames_batch.append(frame)
             nums_batch.append(frame_idx)
+            capture_times[frame_idx] = timing_now()
             if len(frames_batch) >= batch_size:
                 dets = await loop.run_in_executor(None, process_batch)
                 all_detections.extend(dets)
@@ -135,6 +148,11 @@ async def run_analysis_pipeline(
                 await _update_progress(
                     upload_id, pct, "yolo_inference", f"YOLO inference — {processed_frames} frames"
                 )
+                # This progress write is what a client polling /progress would see,
+                # so it stands in for "the result reaching the dashboard".
+                reached_at = timing_now()
+                for fn in nums_batch:
+                    timing.end_to_end_latency.add(reached_at - capture_times.pop(fn, reached_at))
                 frames_batch.clear()
                 nums_batch.clear()
         frame_idx += 1
@@ -143,6 +161,13 @@ async def run_analysis_pipeline(
         dets = await loop.run_in_executor(None, process_batch)
         all_detections.extend(dets)
         processed_frames += len(frames_batch)
+        reached_at = timing_now()
+        for fn in nums_batch:
+            timing.end_to_end_latency.add(reached_at - capture_times.pop(fn, reached_at))
+
+    timing.wall_seconds = timing_now() - loop_start
+    timing.frames_processed = processed_frames
+    timing.log_summary()
 
     cap.release()
     await _update_progress(upload_id, 58, "tracking", "Running ByteTrack object tracking")

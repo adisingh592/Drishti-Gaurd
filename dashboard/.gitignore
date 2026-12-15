@@ -1,7 +1,7 @@
 # ==============================================================================
-#  DrishtiGuard — frontend/.gitignore
+#  DrishtiGuard — dashboard/.gitignore
 #  Generic rules (node_modules, dist, .env, OS/IDE files, logs) live in the
-#  repository root .gitignore. Only frontend-specific entries belong here.
+#  repository root .gitignore. Only dashboard-specific entries belong here.
 # ==============================================================================
 
 # Local Vite env overrides (.env.example stays tracked)

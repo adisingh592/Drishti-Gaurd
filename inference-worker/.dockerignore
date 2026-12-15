@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+**/__pycache__/
+*.pyc
+data/
+ai_models/checkpoints/*
+!ai_models/checkpoints/README.md
+ai_models/**/datasets/
+ai_models/**/exports/
+ml/datasets/
+ml/prepared/
+ml/runs/
+ml/.venv/
+ml/reports/*
+!ml/reports/.gitkeep
+.git/

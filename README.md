@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="frontend/public/favicon.svg" width="84" alt="DrishtiGuard logo" />
+<img src="dashboard/public/favicon.svg" width="84" alt="DrishtiGuard logo" />
 
 # DrishtiGuard
 
@@ -55,11 +55,11 @@ Typical flow: **upload a CCTV clip → the backend analyses it → you review ev
 ## Architecture
 
 ```
-┌──────────────────────────┐        /api (Vite proxy)        ┌───────────────────────────────┐
-│  frontend/   (React 19)  │ ──────────────────────────────▶ │  backend/  (FastAPI :8000)     │
-│  Dashboard · Upload ·    │ ◀────────────────────────────── │  upload · analyze · files      │
-│  Alerts · Analytics …    │        JSON + media URLs        │  pipeline · risk scoring       │
-└──────────────────────────┘                                 └──────────────┬────────────────┘
+┌──────────────────────────┐        /api (Vite proxy)        ┌────────────────────────────────────┐
+│  dashboard/  (React 19)  │ ──────────────────────────────▶ │  inference-worker/  (FastAPI :8000) │
+│  Dashboard · Upload ·    │ ◀────────────────────────────── │  upload · analyze · files           │
+│  Alerts · Analytics …    │        JSON + media URLs        │  pipeline · risk scoring            │
+└──────────────────────────┘                                 └──────────────┬───────────────────────┘
                                                                             │ USE_MASTER_ENGINE=true
                                                                             ▼
                                                           ┌──────────────────────────────────┐
@@ -78,6 +78,12 @@ Typical flow: **upload a CCTV clip → the backend analyses it → you review ev
                                                           └──────────────────────────────────┘
 ```
 
+`ai_models/` and `ml/` live inside `inference-worker/` — they're implementation detail of the
+Python worker, not separate services. This is the pre-rewrite baseline topology; the target
+real-time architecture (C++ ingest → Redis Streams → inference workers → Java events service →
+Postgres/S3 → dashboard) is being built incrementally alongside it. See
+[docs/benchmarks.md](docs/benchmarks.md) for measured baseline throughput and latency.
+
 Analysis pipeline inside the backend:
 
 ```
@@ -93,7 +99,7 @@ For the full design, see [docs/MULTI_MODEL_ARCHITECTURE.md](docs/MULTI_MODEL_ARC
 
 ```
 Drishti-gaurd/
-├── frontend/                  # React 19 + Vite 6 + Tailwind v4 web app  → frontend/README.md
+├── dashboard/                  # React 19 + Vite 6 + Tailwind v4 web app  → dashboard/README.md
 │   ├── public/                # favicon, static assets
 │   └── src/
 │       ├── app/
@@ -104,27 +110,28 @@ Drishti-gaurd/
 │       ├── services/          # typed API client
 │       ├── types/ · utils/    # API types and result → UI mapping
 │       └── styles/            # theme tokens + global utilities
-├── backend/                   # FastAPI analysis API                      → backend/README.md
+├── inference-worker/           # FastAPI analysis API                     → inference-worker/README.md
 │   ├── app/
 │   │   ├── api/routes/        # upload · analyze · files
-│   │   ├── services/          # pipeline, detectors, crowd, traffic, risk scoring
+│   │   ├── services/          # pipeline, detectors, crowd, traffic, risk scoring, timing
 │   │   ├── models/            # Pydantic schemas
 │   │   └── config.py          # settings from .env
+│   ├── ai_models/              # multi-model layer                       → ai_models/README.md
+│   │   ├── MasterDetectionEngine/ # loads models, merges detections, scores threats
+│   │   ├── Model_A_SecurityThreats/   (frozen Phase 1 weights)
+│   │   ├── Model_B_CrowdBehavior/ · Model_C_TrafficMonitoring/ · Model_D_SafetyMonitoring/
+│   │   ├── common/             # dataset registry + downloaders
+│   │   └── scripts/            # dataset audit, B/C/D training pipeline
+│   ├── ml/                     # Phase 1 dataset + training pipeline     → ml/README.md
+│   │   └── config/ · scripts/ · drishti_ml/ · inference/ · api/ · dashboard/ · docker/
+│   ├── tests/                  # pytest
 │   └── run.py
-├── ai_models/                 # multi-model layer                         → ai_models/README.md
-│   ├── MasterDetectionEngine/ # loads models, merges detections, scores threats
-│   ├── Model_A_SecurityThreats/   (frozen Phase 1 weights)
-│   ├── Model_B_CrowdBehavior/
-│   ├── Model_C_TrafficMonitoring/
-│   ├── Model_D_SafetyMonitoring/
-│   ├── common/                # dataset registry + downloaders
-│   └── scripts/               # dataset audit, B/C/D training pipeline
-├── ml/                        # Phase 1 dataset + training pipeline       → ml/README.md
-│   ├── config/ · scripts/ · drishti_ml/ · inference/ · api/ · dashboard/ · docker/
-├── docs/                      # architecture notes, screenshots
-├── uploads/ · reports/        # runtime output folders (contents git-ignored)
-├── .editorconfig              # shared editor formatting rules
-├── .gitattributes             # line-ending + binary rules
+├── benchmarks/                 # benchmarks/baseline.py — timing harness, see docs/benchmarks.md
+├── docs/                        # architecture notes, screenshots, benchmarks.md
+├── uploads/ · reports/          # runtime output folders (contents git-ignored)
+├── docker-compose.yml           # starts inference-worker + dashboard together
+├── .editorconfig                # shared editor formatting rules
+├── .gitattributes                # line-ending + binary rules
 └── .gitignore
 ```
 
@@ -136,7 +143,7 @@ Each top-level component has its own README with setup details. Generated conten
 
 **Prerequisites:** Python 3.10+, Node.js 18+ (with `pnpm` or `npm`), and optionally an NVIDIA GPU with CUDA.
 
-Run the backend and the frontend in two terminals, then open the app:
+Run the inference worker and the dashboard in two terminals, then open the app:
 
 | URL | What |
 |---|---|
@@ -145,10 +152,23 @@ Run the backend and the frontend in two terminals, then open the app:
 | http://localhost:5173/app/upload | Upload & Analyze |
 | http://127.0.0.1:8000/docs | Interactive API docs (Swagger) |
 
-### 1. Backend
+### Option A — Docker Compose (one command)
 
 ```bash
-cd backend
+docker compose up --build
+```
+
+Starts `inference-worker` (port 8000) and `dashboard` (port 5173) together, on the same
+network, with the current pipeline unchanged. Model weights and data are bind-mounted from
+`inference-worker/` on the host, so anything already set up locally (Phase 1 weights, `.env`)
+is reused as-is.
+
+### Option B — Run natively
+
+#### 1. Inference worker (FastAPI backend)
+
+```bash
+cd inference-worker
 python -m venv .venv
 .venv\Scripts\activate          # macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
@@ -156,7 +176,7 @@ copy .env.example .env          # macOS/Linux: cp .env.example .env
 python run.py
 ```
 
-### 2. AI models (once)
+#### 2. AI models (once)
 
 Copy the trained Phase 1 weights into Model A. This never overwrites existing weights.
 
@@ -164,15 +184,18 @@ Copy the trained Phase 1 weights into Model A. This never overwrites existing we
 python -m ai_models.setup_models
 ```
 
-### 3. Frontend
+#### 3. Dashboard
 
 ```bash
-cd frontend
+cd dashboard
 pnpm install      # or: npm install
 pnpm dev          # or: npm run dev
 ```
 
-In development, Vite proxies `/api/*` to `http://127.0.0.1:8000` (see `frontend/vite.config.ts`).
+In development, Vite proxies `/api/*` to `http://127.0.0.1:8000` (see `dashboard/vite.config.ts`).
+Under Docker Compose this target is overridden to the `inference-worker` service name via the
+`VITE_API_PROXY_TARGET` env var, since `127.0.0.1` inside the dashboard container means the
+dashboard container itself, not its sibling.
 
 | Script | Purpose |
 |---|---|
@@ -185,7 +208,7 @@ In development, Vite proxies `/api/*` to `http://127.0.0.1:8000` (see `frontend/
 
 ## Configuration
 
-### `backend/.env`
+### `inference-worker/.env`
 
 | Variable | Default | Description |
 |---|---|---|
@@ -206,7 +229,7 @@ In development, Vite proxies `/api/*` to `http://127.0.0.1:8000` (see `frontend/
 | `BATCH_SIZE` | `16` | Inference batch size |
 | `SIMULATION_MODE` | `false` | Skip loading YOLO weights (for testing the API/UI without models) |
 
-### `frontend/.env`
+### `dashboard/.env`
 
 | Variable | Default | Description |
 |---|---|---|
@@ -260,7 +283,7 @@ See [ai_models/README.md](ai_models/README.md) for more detail.
 The Phase 1 pipeline is sized for an **RTX 3050 6 GB, 32 GB RAM, and a 10 GB dataset cap**.
 
 ```powershell
-cd ml
+cd inference-worker/ml
 python -m venv .venv; .venv\Scripts\activate
 pip install -r requirements.txt
 
@@ -303,7 +326,7 @@ The interface uses an **"Olive Field"** theme: warm cream surfaces, deep olive a
 | `--warn` | `#d9772b` | `#f0a15a` | Medium / attention |
 | `--danger` | `#c93a3a` | `#f07c7c` | High / critical |
 
-All tokens are defined in [`frontend/src/styles/theme.css`](frontend/src/styles/theme.css). The Tailwind `cyan`, `blue`, `sky` and `indigo` palettes are **remapped to an olive scale**, and `slate` and `gray` are remapped to warm neutrals, so every page shares the theme. You can also use `bg-olive-500`, `text-safe`, `bg-danger-bg` and similar classes directly.
+All tokens are defined in [`dashboard/src/styles/theme.css`](dashboard/src/styles/theme.css). The Tailwind `cyan`, `blue`, `sky` and `indigo` palettes are **remapped to an olive scale**, and `slate` and `gray` are remapped to warm neutrals, so every page shares the theme. You can also use `bg-olive-500`, `text-safe`, `bg-danger-bg` and similar classes directly.
 
 ### Dashboard layout
 
@@ -330,12 +353,12 @@ All tokens are defined in [`frontend/src/styles/theme.css`](frontend/src/styles/
 
 | Symptom | Fix |
 |---|---|
-| Top bar shows **Backend Offline** | Start the API (`python backend/run.py`) and check that http://127.0.0.1:8000/api/health returns `{"status":"ok"}` |
-| CORS errors in the browser | Add your frontend origin to `CORS_ORIGINS` in `backend/.env` |
+| Top bar shows **Backend Offline** | Start the API (`python inference-worker/run.py`) and check that http://127.0.0.1:8000/api/health returns `{"status":"ok"}` |
+| CORS errors in the browser | Add your frontend origin to `CORS_ORIGINS` in `inference-worker/.env` |
 | `CUDA out of memory` | Lower `BATCH_SIZE`, or set `DEVICE=cpu` / `USE_GPU=false` |
 | No weapons detected | Keep `ENABLE_WEAPON_SCAN=true` and check that `WEAPON_WORLD_MODEL` downloaded |
 | Model A weights missing | Run `python -m ai_models.setup_models` after Phase 1 training |
-| Testing the API/UI without model weights | Set `SIMULATION_MODE=true` in `backend/.env` |
+| Testing the API/UI without model weights | Set `SIMULATION_MODE=true` in `inference-worker/.env` |
 
 ---
 

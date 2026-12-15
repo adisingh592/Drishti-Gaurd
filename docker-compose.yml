@@ -1,0 +1,30 @@
+services:
+  inference-worker:
+    build: ./inference-worker
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./inference-worker:/app
+    environment:
+      # Force the JSON file store — there is no mongo service in this baseline compose.
+      - MONGODB_URL=
+      - CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+    env_file:
+      - ./inference-worker/.env
+
+  dashboard:
+    build: ./dashboard
+    ports:
+      - "5173:5173"
+    volumes:
+      - ./dashboard:/app
+      - dashboard_node_modules:/app/node_modules
+    environment:
+      # vite.config.ts proxies /api here instead of 127.0.0.1 so it reaches the
+      # inference-worker container over the compose network, not itself.
+      - VITE_API_PROXY_TARGET=http://inference-worker:8000
+    depends_on:
+      - inference-worker
+
+volumes:
+  dashboard_node_modules:

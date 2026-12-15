@@ -1,12 +1,66 @@
 services:
+  redis:
+    image: redis:7
+    ports:
+      - "6379:6379"
+
+  minio:
+    image: minio/minio
+    command: server /data --console-address ":9001"
+    environment:
+      - MINIO_ROOT_USER=minioadmin
+      - MINIO_ROOT_PASSWORD=minioadmin
+    ports:
+      - "9000:9000"   # S3 API
+      - "9001:9001"   # web console
+    volumes:
+      - minio_data:/data
+
+  # Temporary Python stand-in for ingest-cpp/. Reads "cameras" (here: a looped
+  # sample video — run `python benchmarks/baseline.py` once first if
+  # benchmarks/sample_video.mp4 doesn't exist yet) and publishes to "frames".
+  frame-reader:
+    build: ./frame-reader
+    environment:
+      - REDIS_URL=redis://redis:6379
+      - CAMERAS=[{"camera_id":"cam1","source":"/samples/sample_video.mp4"}]
+    volumes:
+      - ./benchmarks/sample_video.mp4:/samples/sample_video.mp4:ro
+    depends_on:
+      - redis
+
+  # The real "Python YOLO workers (consumer group)" from the target
+  # architecture: consumes "frames", publishes to "detections", uploads
+  # snapshots to MinIO. Scale this one: `docker compose up --scale inference-worker=3`.
   inference-worker:
     build: ./inference-worker
+    command: python -m stream.main
+    volumes:
+      - ./inference-worker:/app
+    environment:
+      - REDIS_URL=redis://redis:6379
+      - MINIO_ENDPOINT=http://minio:9000
+      - MINIO_ACCESS_KEY=minioadmin
+      - MINIO_SECRET_KEY=minioadmin
+      # Force the JSON file store — there is no mongo service in this baseline compose.
+      - MONGODB_URL=
+    env_file:
+      - ./inference-worker/.env
+    depends_on:
+      - redis
+      - minio
+
+  # The pre-rewrite upload-and-analyze REST API from Phase 0 (unchanged). Kept
+  # as its own compose service, separate from inference-worker, now that that
+  # name means the scalable stream consumer above.
+  upload-api:
+    build: ./inference-worker
+    command: python run.py
     ports:
       - "8000:8000"
     volumes:
       - ./inference-worker:/app
     environment:
-      # Force the JSON file store — there is no mongo service in this baseline compose.
       - MONGODB_URL=
       - CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
     env_file:
@@ -21,10 +75,11 @@ services:
       - dashboard_node_modules:/app/node_modules
     environment:
       # vite.config.ts proxies /api here instead of 127.0.0.1 so it reaches the
-      # inference-worker container over the compose network, not itself.
-      - VITE_API_PROXY_TARGET=http://inference-worker:8000
+      # upload-api container over the compose network, not itself.
+      - VITE_API_PROXY_TARGET=http://upload-api:8000
     depends_on:
-      - inference-worker
+      - upload-api
 
 volumes:
   dashboard_node_modules:
+  minio_data:

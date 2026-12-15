@@ -84,6 +84,23 @@ real-time architecture (C++ ingest → Redis Streams → inference workers → J
 Postgres/S3 → dashboard) is being built incrementally alongside it. See
 [docs/benchmarks.md](docs/benchmarks.md) for measured baseline throughput and latency.
 
+### Streaming pipeline (Phase 1, in progress)
+
+```
+frame-reader (temporary, → ingest-cpp later)
+  → Redis Stream "frames"  (XADD, MAXLEN ~ bounded)
+    → inference-worker × N  (consumer group "yolo-workers": XREADGROUP → detect → XADD → XACK)
+      → Redis Stream "detections"
+      → MinIO/S3 (one JPEG snapshot per detection)
+```
+
+`upload-api` (the Phase 0 FastAPI service) and `inference-worker` (the new scalable stream
+consumer) are now two separate compose services built from the same `inference-worker/`
+directory — they share the detector but run different entrypoints (`run.py` vs `python -m
+stream.main`). Scale the consumer with `docker compose up --scale inference-worker=3`. The
+full wire format and the at-least-once/XAUTOCLAIM recovery contract are in
+[docs/stream_contract.md](docs/stream_contract.md).
+
 Analysis pipeline inside the backend:
 
 ```
@@ -110,12 +127,14 @@ Drishti-gaurd/
 │       ├── services/          # typed API client
 │       ├── types/ · utils/    # API types and result → UI mapping
 │       └── styles/            # theme tokens + global utilities
-├── inference-worker/           # FastAPI analysis API                     → inference-worker/README.md
+├── inference-worker/           # FastAPI analysis API + stream consumer    → inference-worker/README.md
 │   ├── app/
-│   │   ├── api/routes/        # upload · analyze · files
+│   │   ├── api/routes/        # upload · analyze · files   (upload-api service)
 │   │   ├── services/          # pipeline, detectors, crowd, traffic, risk scoring, timing
 │   │   ├── models/            # Pydantic schemas
 │   │   └── config.py          # settings from .env
+│   ├── stream/                 # Redis Streams consumer    (inference-worker service)
+│   │   ├── config.py · messages.py · storage.py (MinIO/S3) · consumer.py · main.py
 │   ├── ai_models/              # multi-model layer                       → ai_models/README.md
 │   │   ├── MasterDetectionEngine/ # loads models, merges detections, scores threats
 │   │   ├── Model_A_SecurityThreats/   (frozen Phase 1 weights)
@@ -124,12 +143,14 @@ Drishti-gaurd/
 │   │   └── scripts/            # dataset audit, B/C/D training pipeline
 │   ├── ml/                     # Phase 1 dataset + training pipeline     → ml/README.md
 │   │   └── config/ · scripts/ · drishti_ml/ · inference/ · api/ · dashboard/ · docker/
+│   ├── scripts/                 # verify_no_frame_loss.py — manual resilience drill
 │   ├── tests/                  # pytest
 │   └── run.py
+├── frame-reader/                # temporary Python frame producer, → ingest-cpp/ later
 ├── benchmarks/                 # benchmarks/baseline.py — timing harness, see docs/benchmarks.md
-├── docs/                        # architecture notes, screenshots, benchmarks.md
+├── docs/                        # architecture notes, screenshots, benchmarks.md, stream_contract.md
 ├── uploads/ · reports/          # runtime output folders (contents git-ignored)
-├── docker-compose.yml           # starts inference-worker + dashboard together
+├── docker-compose.yml           # redis, minio, frame-reader, inference-worker, upload-api, dashboard
 ├── .editorconfig                # shared editor formatting rules
 ├── .gitattributes                # line-ending + binary rules
 └── .gitignore
@@ -156,12 +177,16 @@ Run the inference worker and the dashboard in two terminals, then open the app:
 
 ```bash
 docker compose up --build
+# or, to run 3 scalable stream-consumer replicas:
+docker compose up --build --scale inference-worker=3
 ```
 
-Starts `inference-worker` (port 8000) and `dashboard` (port 5173) together, on the same
-network, with the current pipeline unchanged. Model weights and data are bind-mounted from
-`inference-worker/` on the host, so anything already set up locally (Phase 1 weights, `.env`)
-is reused as-is.
+Starts `redis`, `minio`, `frame-reader`, `inference-worker` (the Redis Streams consumer),
+`upload-api` (the Phase 0 FastAPI app, port 8000) and `dashboard` (port 5173) together, on the
+same network. Model weights and data are bind-mounted from `inference-worker/` on the host, so
+anything already set up locally (Phase 1 weights, `.env`) is reused as-is. `frame-reader` needs
+`benchmarks/sample_video.mp4` to exist — run `python benchmarks/baseline.py` once first if it
+doesn't, or point `CAMERAS` in `docker-compose.yml` at a real source.
 
 ### Option B — Run natively
 

@@ -17,6 +17,11 @@ import { SignupPage } from "./pages/auth/SignupPage";
 import { OTPPage } from "./pages/auth/OTPPage";
 import { ForgotPasswordPage } from "./pages/auth/ForgotPasswordPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { LiveAlertsPage } from "./pages/pipeline/LiveAlertsPage";
+import { EventHistoryPage } from "./pages/pipeline/EventHistoryPage";
+import { EventDetailPage } from "./pages/pipeline/EventDetailPage";
+import { CameraStatusPage } from "./pages/pipeline/CameraStatusPage";
+import { PipelineStatsPage } from "./pages/pipeline/PipelineStatsPage";
 
 export const router = createBrowserRouter([
   {
@@ -48,6 +53,13 @@ export const router = createBrowserRouter([
       { path: "city", element: <SmartCityPage /> },
       { path: "map", element: <SecurityMapPage /> },
       { path: "settings", element: <SettingsPage /> },
+      // Real pipeline pages (Phase 4), wired to events-service's REST/WebSocket
+      // API rather than the mock data the pages above use.
+      { path: "pipeline/live", element: <LiveAlertsPage /> },
+      { path: "pipeline/events", element: <EventHistoryPage /> },
+      { path: "pipeline/events/:id", element: <EventDetailPage /> },
+      { path: "pipeline/cameras", element: <CameraStatusPage /> },
+      { path: "pipeline/stats", element: <PipelineStatsPage /> },
     ],
   },
 ]);

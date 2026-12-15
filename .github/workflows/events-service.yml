@@ -1,0 +1,33 @@
+name: events-service
+
+on:
+  push:
+    paths:
+      - "events-service/**"
+      - ".github/workflows/events-service.yml"
+  pull_request:
+    paths:
+      - "events-service/**"
+      - ".github/workflows/events-service.yml"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: events-service
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+          cache-dependency-path: events-service/pom.xml
+
+      # Testcontainers spins up real Postgres/Redis containers for the
+      # integration tests; GitHub-hosted ubuntu-latest runners already have
+      # Docker available, so no extra setup is needed for that.
+      - name: Test
+        run: mvn -B test

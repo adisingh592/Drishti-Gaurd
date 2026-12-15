@@ -1,0 +1,18 @@
+{
+  "redis_url": "redis://redis:6379",
+  "frames_stream": "frames",
+  "frames_maxlen": 2000,
+  "jpeg_quality": 80,
+  "resize_width": 640,
+  "buffer_capacity": 30,
+  "reconnect_backoff_initial_ms": 1000,
+  "reconnect_backoff_max_ms": 30000,
+  "stats_log_interval_s": 10,
+  "cameras": [
+    {
+      "camera_id": "cam1",
+      "source": "/samples/sample_video.mp4",
+      "target_fps": 10
+    }
+  ]
+}

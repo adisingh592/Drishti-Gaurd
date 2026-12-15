@@ -1,0 +1,3 @@
+com/drishtiguard/events/repository/EventRepositoryTest.class
+com/drishtiguard/events/api/EventControllerTest.class
+com/drishtiguard/events/consumer/DetectionStreamListenerTest.class

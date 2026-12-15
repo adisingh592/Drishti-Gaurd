@@ -3,9 +3,22 @@ services:
     image: redis:7
     ports:
       - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
 
   minio:
-    image: minio/minio
+    # minio/minio on Docker Hub was pulled from public access in late 2026;
+    # Chainguard's free, actively-maintained build is the current replacement
+    # (same real MinIO server, different distributor). If this is renamed
+    # again, swap the image here — nothing else in this file depends on it.
+    # The "-dev" tag (not "latest") is required here, not just preferred:
+    # Chainguard's default tag is shell-less/distroless, so there is no `sh`,
+    # `curl` or `wget` inside it for the healthcheck below to run — the -dev
+    # variant adds exactly those debug tools on top of the same server.
+    image: cgr.dev/chainguard/minio:latest-dev
     command: server /data --console-address ":9001"
     environment:
       - MINIO_ROOT_USER=minioadmin
@@ -15,19 +28,49 @@ services:
       - "9001:9001"   # web console
     volumes:
       - minio_data:/data
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
 
-  # Temporary Python stand-in for ingest-cpp/. Reads "cameras" (here: a looped
-  # sample video — run `python benchmarks/baseline.py` once first if
-  # benchmarks/sample_video.mp4 doesn't exist yet) and publishes to "frames".
-  frame-reader:
-    build: ./frame-reader
+  postgres:
+    image: postgres:16
     environment:
-      - REDIS_URL=redis://redis:6379
-      - CAMERAS=[{"camera_id":"cam1","source":"/samples/sample_video.mp4"}]
+      - POSTGRES_DB=drishti_events
+      - POSTGRES_USER=drishti
+      - POSTGRES_PASSWORD=drishti
+    ports:
+      - "5432:5432"
     volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U drishti -d drishti_events"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # Phase 3: the real C++ ingest service, replacing frame-reader/ above (kept
+  # on disk, unused by compose, only for the benchmark comparison in
+  # docs/benchmarks.md). Reads cameras from a mounted JSON config and
+  # publishes to "frames" in the exact same format, so inference-worker below
+  # needs no changes.
+  ingest-cpp:
+    build: ./ingest-cpp
+    volumes:
+      - ./ingest-cpp/config/cameras.example.json:/etc/drishti/cameras.json:ro
       - ./benchmarks/sample_video.mp4:/samples/sample_video.mp4:ro
+    environment:
+      - CAMERAS_CONFIG=/etc/drishti/cameras.json
     depends_on:
-      - redis
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -x ingest_cpp"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
 
   # The real "Python YOLO workers (consumer group)" from the target
   # architecture: consumes "frames", publishes to "detections", uploads
@@ -47,8 +90,47 @@ services:
     env_file:
       - ./inference-worker/.env
     depends_on:
-      - redis
-      - minio
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    healthcheck:
+      # No HTTP port on this worker, so confirm liveness by actually
+      # reaching Redis — a real check of the one thing it depends on.
+      test: ["CMD", "python", "-c", "import os,redis; redis.from_url(os.environ['REDIS_URL']).ping()"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  # The Java Spring Boot "events service" from the target architecture:
+  # consumes "detections", writes Postgres + exposes it over REST/WebSocket.
+  events-service:
+    build: ./events-service
+    ports:
+      - "8081:8081"
+    environment:
+      - DB_URL=jdbc:postgresql://postgres:5432/drishti_events
+      - DB_USER=drishti
+      - DB_PASSWORD=drishti
+      - REDIS_URL=redis://redis:6379
+      - MINIO_ENDPOINT=http://minio:9000
+      - MINIO_ACCESS_KEY=minioadmin
+      - MINIO_SECRET_KEY=minioadmin
+      - MINIO_BUCKET=drishti-snapshots
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8081/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 40s   # JVM boot + Flyway migration
 
   # The pre-rewrite upload-and-analyze REST API from Phase 0 (unchanged). Kept
   # as its own compose service, separate from inference-worker, now that that
@@ -65,6 +147,12 @@ services:
       - CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
     env_file:
       - ./inference-worker/.env
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
 
   dashboard:
     build: ./dashboard
@@ -77,9 +165,22 @@ services:
       # vite.config.ts proxies /api here instead of 127.0.0.1 so it reaches the
       # upload-api container over the compose network, not itself.
       - VITE_API_PROXY_TARGET=http://upload-api:8000
+      # Same idea for events-service, which handles /api/events, /api/cameras,
+      # /api/stats and the /ws STOMP endpoint — see vite.config.ts.
+      - VITE_EVENTS_API_PROXY_TARGET=http://events-service:8081
     depends_on:
-      - upload-api
+      upload-api:
+        condition: service_healthy
+      events-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:5173/"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
 
 volumes:
   dashboard_node_modules:
   minio_data:
+  postgres_data:

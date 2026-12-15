@@ -15,6 +15,11 @@ AI-powered surveillance that spots weapons, crowd risks and safety hazards in CC
 ![YOLO11](https://img.shields.io/badge/Ultralytics-YOLO11-6b8132?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.10+-6b8132?style=flat-square&logo=python&logoColor=white)
 
+[![events-service](https://github.com/adisingh592/Drishti-gaurd/actions/workflows/events-service.yml/badge.svg)](https://github.com/adisingh592/Drishti-gaurd/actions/workflows/events-service.yml)
+[![inference-worker](https://github.com/adisingh592/Drishti-gaurd/actions/workflows/inference-worker.yml/badge.svg)](https://github.com/adisingh592/Drishti-gaurd/actions/workflows/inference-worker.yml)
+[![ingest-cpp](https://github.com/adisingh592/Drishti-gaurd/actions/workflows/ingest-cpp.yml/badge.svg)](https://github.com/adisingh592/Drishti-gaurd/actions/workflows/ingest-cpp.yml)
+[![dashboard](https://github.com/adisingh592/Drishti-gaurd/actions/workflows/dashboard.yml/badge.svg)](https://github.com/adisingh592/Drishti-gaurd/actions/workflows/dashboard.yml)
+
 <img src="docs/screenshots/dashboard-light.png" alt="DrishtiGuard dashboard in light mode" width="920" />
 
 </div>

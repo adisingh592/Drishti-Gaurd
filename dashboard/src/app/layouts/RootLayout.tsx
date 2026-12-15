@@ -19,6 +19,10 @@ import {
   X,
   ShieldCheck,
   Server,
+  Radio,
+  History,
+  Signal,
+  BarChart3,
   type LucideIcon,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
@@ -44,6 +48,15 @@ const navSections: { title?: string; items: NavItem[] }[] = [
       { to: "/app/incidents", label: "Detections", icon: Crosshair },
       { to: "/app/alerts", label: "Alerts", icon: Bell },
       { to: "/app/analytics", label: "Analytics", icon: LineChart },
+    ],
+  },
+  {
+    title: "Live Pipeline",
+    items: [
+      { to: "/app/pipeline/live", label: "Live Alerts", icon: Radio },
+      { to: "/app/pipeline/events", label: "Event History", icon: History },
+      { to: "/app/pipeline/cameras", label: "Camera Status", icon: Signal },
+      { to: "/app/pipeline/stats", label: "Pipeline Stats", icon: BarChart3 },
     ],
   },
   {

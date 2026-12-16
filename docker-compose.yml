@@ -115,6 +115,7 @@ services:
       - DB_PASSWORD=drishti
       - REDIS_URL=redis://redis:6379
       - MINIO_ENDPOINT=http://minio:9000
+      - MINIO_PUBLIC_ENDPOINT=http://localhost:9000
       - MINIO_ACCESS_KEY=minioadmin
       - MINIO_SECRET_KEY=minioadmin
       - MINIO_BUCKET=drishti-snapshots
@@ -130,7 +131,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 40s   # JVM boot + Flyway migration
+      start_period: 100s   # JVM boot + Flyway migration (observed up to ~90s under load)
 
   # The pre-rewrite upload-and-analyze REST API from Phase 0 (unchanged). Kept
   # as its own compose service, separate from inference-worker, now that that
@@ -174,7 +175,7 @@ services:
       events-service:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://localhost:5173/"]
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:5173/"]
       interval: 10s
       timeout: 5s
       retries: 5

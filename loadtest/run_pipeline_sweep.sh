@@ -79,10 +79,10 @@ for N in "${STREAM_COUNTS[@]}"; do
   # Each stats tick logs one line per camera; summing the last N lines (the
   # final tick, across all N simulated cameras) gives the total drop count.
   dropped=$(grep -oE 'frames_dropped_total=[0-9]+' "$ingest_log" | tail -n "$N" | grep -oE '[0-9]+' | awk '{s+=$1} END {print s+0}')
-  p50=$(python3 -c "import json;d=json.load(open('$summary_file'));print(round(d['metrics']['alert_latency_ms']['values'].get('med',0),1))" 2>/dev/null || echo "n/a")
-  p95=$(python3 -c "import json;d=json.load(open('$summary_file'));print(round(d['metrics']['alert_latency_ms']['values'].get('p(95)',0),1))" 2>/dev/null || echo "n/a")
-  p99=$(python3 -c "import json;d=json.load(open('$summary_file'));print(round(d['metrics']['alert_latency_ms']['values'].get('p(99)',0),1))" 2>/dev/null || echo "n/a")
-  received=$(python3 -c "import json;d=json.load(open('$summary_file'));print(int(d['metrics']['alerts_received']['values']['count']))" 2>/dev/null || echo "0")
+  p50=$(python3 -c "import json;d=json.load(open('$summary_file'));print(round(d['metrics']['alert_latency_ms'].get('med',0),1))" 2>/dev/null || echo "n/a")
+  p95=$(python3 -c "import json;d=json.load(open('$summary_file'));print(round(d['metrics']['alert_latency_ms'].get('p(95)',0),1))" 2>/dev/null || echo "n/a")
+  p99=$(python3 -c "import json;d=json.load(open('$summary_file'));print(round(d['metrics']['alert_latency_ms'].get('p(99)',0),1))" 2>/dev/null || echo "n/a")
+  received=$(python3 -c "import json;d=json.load(open('$summary_file'));print(int(d['metrics']['alerts_received']['count']))" 2>/dev/null || echo "0")
 
   echo "| $N | $p50 | $p95 | $p99 | $received | $dropped |" >> "$RESULTS_DIR/rows.md"
 done

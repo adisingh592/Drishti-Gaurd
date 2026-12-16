@@ -59,11 +59,23 @@ public class RedisConfig {
             connection.streamCommands()
                     .xGroupCreate(props.getDetectionsStream().getBytes(), props.getConsumerGroup(), ReadOffset.from("0"), true);
         } catch (Exception e) {
-            if (e.getMessage() != null && e.getMessage().contains("BUSYGROUP")) {
+            if (isBusyGroup(e)) {
                 log.debug("Consumer group '{}' already exists on stream '{}'", props.getConsumerGroup(), props.getDetectionsStream());
             } else {
                 throw e;
             }
         }
+    }
+
+    // Spring wraps the real Lettuce error in a RedisSystemException whose own
+    // message is just "Error in execution" — BUSYGROUP only shows up on the
+    // nested cause, so it has to be checked across the whole chain.
+    private boolean isBusyGroup(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t.getMessage() != null && t.getMessage().contains("BUSYGROUP")) {
+                return true;
+            }
+        }
+        return false;
     }
 }

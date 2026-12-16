@@ -8,6 +8,16 @@ public class StorageProperties {
     /** Empty/unset -> real AWS S3 defaults; set -> MinIO (or any S3-compatible endpoint). */
     private String endpoint;
 
+    /**
+     * The endpoint a browser can actually reach to download a presigned snapshot
+     * URL. Inside Docker, {@code endpoint} is the container-network hostname
+     * (e.g. http://minio:9000), which only this service can resolve — a browser
+     * on the host needs the published port instead (e.g. http://localhost:9000).
+     * Falls back to {@code endpoint} when unset, so production (real S3) is
+     * unaffected.
+     */
+    private String publicEndpoint;
+
     private String accessKey;
     private String secretKey;
     private String bucket;
@@ -20,6 +30,18 @@ public class StorageProperties {
 
     public void setEndpoint(String endpoint) {
         this.endpoint = endpoint;
+    }
+
+    public String getPublicEndpoint() {
+        return publicEndpoint;
+    }
+
+    public void setPublicEndpoint(String publicEndpoint) {
+        this.publicEndpoint = publicEndpoint;
+    }
+
+    String getEffectivePublicEndpoint() {
+        return (publicEndpoint != null && !publicEndpoint.isBlank()) ? publicEndpoint : endpoint;
     }
 
     public String getAccessKey() {

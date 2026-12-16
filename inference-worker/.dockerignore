@@ -7,6 +7,7 @@ ai_models/checkpoints/*
 !ai_models/checkpoints/README.md
 ai_models/**/datasets/
 ai_models/**/exports/
+ai_models/**/prepared/
 ml/datasets/
 ml/prepared/
 ml/runs/

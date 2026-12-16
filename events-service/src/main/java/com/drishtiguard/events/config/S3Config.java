@@ -24,18 +24,20 @@ public class S3Config {
     @Bean
     public S3Client s3Client(StorageProperties props) {
         var builder = S3Client.builder().region(Region.of(props.getRegion()));
-        applyMinioOverrides(builder, props);
+        applyMinioOverrides(builder, props, props.getEndpoint());
         return builder.build();
     }
 
     @Bean
     public S3Presigner s3Presigner(StorageProperties props) {
         var builder = S3Presigner.builder().region(Region.of(props.getRegion()));
-        applyMinioOverrides(builder, props);
+        // Presigned URLs are handed to a browser, not used by this service's own
+        // calls, so they need the browser-reachable endpoint, not the internal one.
+        applyMinioOverrides(builder, props, props.getEffectivePublicEndpoint());
         return builder.build();
     }
 
-    private void applyMinioOverrides(Object builder, StorageProperties props) {
+    private void applyMinioOverrides(Object builder, StorageProperties props, String endpoint) {
         if (!props.hasCustomEndpoint()) {
             return;
         }
@@ -46,11 +48,11 @@ public class S3Config {
         var pathStyleConfig = S3Configuration.builder().pathStyleAccessEnabled(true).build();
         switch (builder) {
             case S3ClientBuilder b ->
-                    b.endpointOverride(URI.create(props.getEndpoint()))
+                    b.endpointOverride(URI.create(endpoint))
                             .credentialsProvider(credentials)
                             .serviceConfiguration(pathStyleConfig);
             case S3Presigner.Builder b ->
-                    b.endpointOverride(URI.create(props.getEndpoint()))
+                    b.endpointOverride(URI.create(endpoint))
                             .credentialsProvider(credentials)
                             .serviceConfiguration(pathStyleConfig);
             default -> throw new IllegalArgumentException("Unsupported builder: " + builder.getClass());

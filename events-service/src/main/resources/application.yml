@@ -24,6 +24,10 @@ drishti:
   storage:
     # Leave endpoint empty for real AWS S3; set it to point at MinIO locally.
     endpoint: ${MINIO_ENDPOINT:http://localhost:9000}
+    # Browser-reachable address for presigned snapshot URLs. Only needed when
+    # endpoint is a container-network hostname a browser can't resolve (e.g.
+    # http://minio:9000 in Docker Compose); leave unset to just reuse endpoint.
+    public-endpoint: ${MINIO_PUBLIC_ENDPOINT:}
     access-key: ${MINIO_ACCESS_KEY:minioadmin}
     secret-key: ${MINIO_SECRET_KEY:minioadmin}
     bucket: ${MINIO_BUCKET:drishti-snapshots}

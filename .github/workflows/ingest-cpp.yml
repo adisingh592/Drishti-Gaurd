@@ -4,10 +4,12 @@ on:
   push:
     paths:
       - "ingest-cpp/**"
+      - "benchmarks/**"
       - ".github/workflows/ingest-cpp.yml"
   pull_request:
     paths:
       - "ingest-cpp/**"
+      - "benchmarks/**"
       - ".github/workflows/ingest-cpp.yml"
 
 jobs:

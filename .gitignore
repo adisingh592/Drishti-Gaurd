@@ -140,6 +140,8 @@ inference-worker/ml/reports/*
 *.mov
 *.mkv
 *.webm
+# ...except the real test fixture VideoSourceTest needs on every checkout, CI included
+!benchmarks/sample_video.mp4
 
 # ------------------------------------------------------------------------------
 # Logs & temp files

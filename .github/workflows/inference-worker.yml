@@ -34,4 +34,6 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Test
-        run: pytest
+        # Plain `pytest` doesn't add the cwd to sys.path (only `python -m`
+        # does), so it can't find the top-level `app`/`stream` packages.
+        run: python -m pytest

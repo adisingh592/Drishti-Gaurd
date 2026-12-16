@@ -28,7 +28,10 @@ jobs:
       - name: Build and install redis-plus-plus
         run: |
           git clone --depth 1 --branch 1.3.13 https://github.com/sewenew/redis-plus-plus.git /tmp/redis-plus-plus
-          cmake -S /tmp/redis-plus-plus -B /tmp/redis-plus-plus/build -DCMAKE_BUILD_TYPE=Release -DREDIS_PLUS_PLUS_BUILD_TEST=OFF
+          # redis-plus-plus 1.3.13's own CMakeLists.txt declares a minimum
+          # CMake version too old for modern CMake, which has dropped that
+          # compatibility — policy minimum override is CMake's own suggested fix.
+          cmake -S /tmp/redis-plus-plus -B /tmp/redis-plus-plus/build -DCMAKE_BUILD_TYPE=Release -DREDIS_PLUS_PLUS_BUILD_TEST=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5
           cmake --build /tmp/redis-plus-plus/build -j"$(nproc)"
           sudo cmake --install /tmp/redis-plus-plus/build
           sudo ldconfig

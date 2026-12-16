@@ -8,7 +8,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 RUN git clone --depth 1 --branch 1.3.13 https://github.com/sewenew/redis-plus-plus.git /tmp/redis-plus-plus \
-    && cmake -S /tmp/redis-plus-plus -B /tmp/redis-plus-plus/build -DCMAKE_BUILD_TYPE=Release -DREDIS_PLUS_PLUS_BUILD_TEST=OFF \
+    # redis-plus-plus 1.3.13's own CMakeLists.txt declares a minimum CMake
+    # version too old for modern CMake, which has dropped that compatibility.
+    && cmake -S /tmp/redis-plus-plus -B /tmp/redis-plus-plus/build -DCMAKE_BUILD_TYPE=Release -DREDIS_PLUS_PLUS_BUILD_TEST=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     && cmake --build /tmp/redis-plus-plus/build -j"$(nproc)" \
     && cmake --install /tmp/redis-plus-plus/build \
     && ldconfig \

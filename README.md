@@ -6,14 +6,21 @@
 
 **Smart Vision. Safer India.**
 
-AI-powered surveillance that spots weapons, crowd risks and safety hazards in CCTV footage, and presents them in a calm, readable command dashboard.
+A distributed, real-time surveillance pipeline: cameras feed a C++ ingest service, which
+streams frames through Redis to a fleet of Python YOLO workers, whose detections a Java
+events service persists and pushes live to a React dashboard over WebSocket. It started
+as a weapon/crowd/traffic/safety-detection hackathon project; this repo is that project
+rebuilt, component by component, into the kind of pipeline that would actually run in
+production.
 
 ![React](https://img.shields.io/badge/React-19-4b5d23?style=flat-square&logo=react&logoColor=white)
-![Vite](https://img.shields.io/badge/Vite-6-4b5d23?style=flat-square&logo=vite&logoColor=white)
-![Tailwind](https://img.shields.io/badge/Tailwind-v4-4b5d23?style=flat-square&logo=tailwindcss&logoColor=white)
-![FastAPI](https://img.shields.io/badge/FastAPI-0.115-6b8132?style=flat-square&logo=fastapi&logoColor=white)
-![YOLO11](https://img.shields.io/badge/Ultralytics-YOLO11-6b8132?style=flat-square)
+![Java](https://img.shields.io/badge/Java-25-6b8132?style=flat-square&logo=openjdk&logoColor=white)
+![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.5-6b8132?style=flat-square&logo=springboot&logoColor=white)
+![C++17](https://img.shields.io/badge/C%2B%2B-17-4b5d23?style=flat-square&logo=cplusplus&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3.10+-6b8132?style=flat-square&logo=python&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-Streams-6b8132?style=flat-square&logo=redis&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4b5d23?style=flat-square&logo=postgresql&logoColor=white)
+![YOLO11](https://img.shields.io/badge/Ultralytics-YOLO11-6b8132?style=flat-square)
 
 [![events-service](https://github.com/adisingh592/Drishti-gaurd/actions/workflows/events-service.yml/badge.svg)](https://github.com/adisingh592/Drishti-gaurd/actions/workflows/events-service.yml)
 [![inference-worker](https://github.com/adisingh592/Drishti-gaurd/actions/workflows/inference-worker.yml/badge.svg)](https://github.com/adisingh592/Drishti-gaurd/actions/workflows/inference-worker.yml)
@@ -22,98 +29,283 @@ AI-powered surveillance that spots weapons, crowd risks and safety hazards in CC
 
 <img src="docs/screenshots/dashboard-light.png" alt="DrishtiGuard dashboard in light mode" width="920" />
 
+<!-- Demo GIF: record `docker compose up --build`, a live alert arriving on the
+     Live Alerts page, and the event detail view with its snapshot, then drop it
+     here as docs/demo.gif -->
+<!-- ![Demo](docs/demo.gif) -->
+
 </div>
 
 ---
 
 ## Contents
 
-- [What it does](#what-it-does)
 - [Architecture](#architecture)
+- [Tech stack](#tech-stack)
+- [Quick start](#quick-start)
+- [Benchmarks](#benchmarks)
+- [Design decisions](#design-decisions)
+- [What I would do next](#what-i-would-do-next)
+- [What I built vs. the hackathon team](#what-i-built-vs-the-hackathon-team)
 - [Repository layout](#repository-layout)
-- [Getting started](#getting-started)
 - [Configuration](#configuration)
 - [API reference](#api-reference)
-- [AI models](#ai-models)
-- [Training pipeline (ML)](#training-pipeline-ml)
+- [AI models & training pipeline](#ai-models--training-pipeline)
+- [Deployment](#deployment)
 - [UI and theme](#ui-and-theme)
 - [Troubleshooting](#troubleshooting)
 
 ---
 
-## What it does
+## Architecture
 
-| Capability | Details |
-|---|---|
-| **Weapon detection** | Handgun, rifle and knife detection using a Phase 1 YOLO11m model plus a YOLO-World open-vocabulary weapon scan |
-| **Crowd intelligence** | Person counting, density estimation, *Crowd / Dense Crowd / Overcrowding* levels |
-| **Traffic monitoring** | Car, bus, truck and motorcycle tracking with ByteTrack, plus rash-driving heuristics |
-| **Safety monitoring** | Fire, smoke and face-mask (mask / no-mask) detection |
-| **Threat scoring** | Merged detections scored as **Safe → Moderate → High → Critical** risk |
-| **Reports** | Timeline of events, screenshots of key frames, summary and risk score per video |
-| **Dashboard** | Live feed view, active alerts, system status, analytics, crowd/traffic/map pages, and light and dark themes |
+```mermaid
+flowchart LR
+    subgraph Cameras["Cameras"]
+        CAM1["Camera 1"]
+        CAM2["Camera 2"]
+        CAMN["Camera N"]
+    end
 
-Typical flow: **upload a CCTV clip → the backend analyses it → you review events, screenshots and risk in the UI.**
+    CAM1 & CAM2 & CAMN --> ING["ingest-cpp
+    C++17 / OpenCV
+    (bounded ring buffer,
+    drops oldest frame under load)"]
+    ING -- "XADD" --> FRAMES[("Redis Stream
+    frames")]
+    FRAMES -- "XREADGROUP
+    consumer group: yolo-workers" --> IW1["inference-worker
+    Python / YOLO11
+    (replica 1..N)"]
+    IW1 -- "XADD" --> DET[("Redis Stream
+    detections")]
+    IW1 -- "put snapshot" --> S3[("MinIO / S3")]
+    DET -- "XREADGROUP
+    consumer group: events-service" --> EVT["events-service
+    Java 25 / Spring Boot
+    (idempotent insert, XACK last)"]
+    EVT -- "INSERT ... ON CONFLICT
+    DO NOTHING" --> PG[("PostgreSQL")]
+    EVT -- "presigned GET URL" --> S3
+    EVT -- "REST: /api/events
+    /api/cameras /api/stats
+    (keyset pagination)" --> DASH["dashboard
+    React 19 + Vite + TS"]
+    EVT -- "STOMP /topic/alerts
+    over WebSocket" --> DASH
+```
+
+Each arrow is a real, independently-restartable boundary — a service on either side of
+a Redis Stream can crash, redeploy or scale without the other noticing. Stage-by-stage
+detail (why ack-after-publish, how the ring buffer drops frames, how the dashboard
+subscribes) is in [docs/architecture.md](docs/architecture.md); the exact wire format
+of both streams is in [docs/stream_contract.md](docs/stream_contract.md).
+
+The original hackathon app — upload a clip, run it through the multi-model detector,
+read a report — still exists as the `upload-api` / `ai_models` path and is documented
+under [AI models & training pipeline](#ai-models--training-pipeline). It runs alongside
+the new live pipeline, not instead of it.
 
 ---
 
-## Architecture
+## Tech stack
 
-```
-┌──────────────────────────┐        /api (Vite proxy)        ┌────────────────────────────────────┐
-│  dashboard/  (React 19)  │ ──────────────────────────────▶ │  inference-worker/  (FastAPI :8000) │
-│  Dashboard · Upload ·    │ ◀────────────────────────────── │  upload · analyze · files           │
-│  Alerts · Analytics …    │        JSON + media URLs        │  pipeline · risk scoring            │
-└──────────────────────────┘                                 └──────────────┬───────────────────────┘
-                                                                            │ USE_MASTER_ENGINE=true
-                                                                            ▼
-                                                          ┌──────────────────────────────────┐
-                                                          │ ai_models/MasterDetectionEngine  │
-                                                          │  Model A  Security (frozen)      │
-                                                          │  Model B  Crowd                  │
-                                                          │  Model C  Traffic                │
-                                                          │  Model D  Safety                 │
-                                                          └──────────────┬───────────────────┘
-                                                                         │ weights
-                                                                         ▼
-                                                          ┌──────────────────────────────────┐
-                                                          │ ml/  Phase 1 training pipeline   │
-                                                          │ download → prepare → train →     │
-                                                          │ validate → export                │
-                                                          └──────────────────────────────────┘
+| Component | Language / framework | Why this one |
+|---|---|---|
+| `ingest-cpp` | C++17, OpenCV, hiredis via redis-plus-plus, GoogleTest | Camera capture is CPU- and memory-bound, latency-sensitive work with many threads running continuously — exactly what C++ is for. It also forced a real backpressure decision (the ring buffer) that a GC'd language would have let me avoid thinking about. |
+| `inference-worker` | Python, Ultralytics YOLO11, redis-py | The model ecosystem (YOLO, OpenCV, the whole training pipeline) is Python-first; rewriting the inference stage in another language would mean losing that ecosystem for no benefit, since this stage is GPU-bound, not Python-interpreter-bound. |
+| `events-service` | Java 25, Spring Boot 3.5 (Data JPA, Data Redis, WebSocket, Validation, Actuator), PostgreSQL, Flyway | This is the stage with the most business logic — idempotent writes, keyset pagination, REST + WebSocket fan-out, schema migrations. A typed, statically-checked, batteries-included framework earns its weight here more than at the ingest or inference edges. |
+| `dashboard` | React 19, Vite 6, TypeScript, Tailwind v4, `@stomp/stompjs` | STOMP-over-WebSocket client plus a REST client, in a UI with several independent live-updating views — React's component model and TypeScript's types across the API boundary keep that manageable. |
+| Transport | Redis 7 Streams | See [Redis Streams vs Kafka](#redis-streams-vs-kafka) below. |
+| Storage | PostgreSQL 16 (events, cameras), MinIO/S3 (JPEG snapshots) | Structured, queryable, relational event data belongs in Postgres; large immutable blobs belong in object storage, not the database. |
+
+---
+
+## Quick start
+
+```bash
+docker compose up --build
 ```
 
-`ai_models/` and `ml/` live inside `inference-worker/` — they're implementation detail of the
-Python worker, not separate services. This is the pre-rewrite baseline topology; the target
-real-time architecture (C++ ingest → Redis Streams → inference workers → Java events service →
-Postgres/S3 → dashboard) is being built incrementally alongside it. See
-[docs/benchmarks.md](docs/benchmarks.md) for measured baseline throughput and latency.
+This starts every service on one Docker network with health-checked startup ordering:
+`redis`, `minio`, `postgres` → `ingest-cpp` + `inference-worker` + `events-service` →
+`upload-api` + `dashboard`. Model weights and `.env` config are bind-mounted from
+`inference-worker/` on the host, so anything already set up locally (trained weights,
+`.env`) is reused as-is. `ingest-cpp` reads from `benchmarks/sample_video.mp4` by default
+(a committed test fixture) — point `ingest-cpp/config/cameras.example.json` at a real
+RTSP/HTTP source to use actual cameras.
 
-### Streaming pipeline (Phase 1, in progress)
+| URL | What |
+|---|---|
+| http://localhost:5173 | Dashboard (live alerts, event history, camera status, stats) |
+| http://localhost:8081/api/events | events-service REST API |
+| http://localhost:8081/actuator/health | events-service health |
+| http://localhost:9001 | MinIO console (`minioadmin` / `minioadmin`) |
+| http://localhost:8000/docs | Legacy upload-api Swagger docs |
 
-```
-frame-reader (temporary, → ingest-cpp later)
-  → Redis Stream "frames"  (XADD, MAXLEN ~ bounded)
-    → inference-worker × N  (consumer group "yolo-workers": XREADGROUP → detect → XADD → XACK)
-      → Redis Stream "detections"
-      → MinIO/S3 (one JPEG snapshot per detection)
-```
+Scale the inference stage independently of everything else, since consumption is
+through a Redis consumer group:
 
-`upload-api` (the Phase 0 FastAPI service) and `inference-worker` (the new scalable stream
-consumer) are now two separate compose services built from the same `inference-worker/`
-directory — they share the detector but run different entrypoints (`run.py` vs `python -m
-stream.main`). Scale the consumer with `docker compose up --scale inference-worker=3`. The
-full wire format and the at-least-once/XAUTOCLAIM recovery contract are in
-[docs/stream_contract.md](docs/stream_contract.md).
-
-Analysis pipeline inside the backend:
-
-```
-Upload → Master Engine → Model A (+ YOLO-World weapons) → Model D filter
-       → Model B crowd heuristics → Model C traffic → Merge → Threat score → Report
+```bash
+docker compose up --build --scale inference-worker=3
 ```
 
-For the full design, see [docs/MULTI_MODEL_ARCHITECTURE.md](docs/MULTI_MODEL_ARCHITECTURE.md).
+Running each service natively (without Docker) is documented in its own README:
+[`ingest-cpp/README.md`](ingest-cpp/README.md),
+[`inference-worker/README.md`](inference-worker/README.md),
+[`events-service/README.md`](events-service/README.md),
+[`dashboard/README.md`](dashboard/README.md).
+
+---
+
+## Benchmarks
+
+Full methodology, environment notes and every number below are in
+[docs/benchmarks.md](docs/benchmarks.md) — nothing here is estimated, all of it came
+from actually running the code.
+
+**Ingest stage, baseline (Python) vs final (C++), 1 camera stream:**
+
+| | Python `frame-reader` (hackathon baseline) | `ingest-cpp` (final) | Change |
+|---|---|---|---|
+| Avg CPU % | 5.4 | 3.5 | **-35%** |
+| Max RSS (MB) | 175.2 | 99.9 | **-43%** |
+| Achieved fps/stream (target 10) | 9.30 | 9.85 | closer to target |
+
+The gap widens with more concurrent streams — at 8 streams, CPU is 24.0% (Python) vs
+23.9% (C++) but RSS is 344.9 MB vs 268.5 MB, a 22% reduction. Per-frame latency through
+the ingest stage alone is a few ms higher for `ingest-cpp` (2.7-7.1ms avg vs 0.7-4.4ms
+for Python) — a real, measured trade-off, not hidden — but negligible next to the
+end-to-end pipeline latency below, and the resource savings are what let more camera
+streams run on the same box.
+
+**End-to-end pipeline latency** (`ingest-cpp` → `inference-worker` → `events-service` →
+WebSocket), one `inference-worker` replica, real YOLO inference, 1-16 simulated cameras:
+
+| Simulated cameras | p50 latency | p95 latency | Frames dropped |
+|---|---|---|---|
+| 1 | 25.1s | 32.9s | 0 |
+| 16 | 17.8s | 28.8s | 0 |
+
+Latency is dominated by one CPU-bound inference worker already near-saturated by a real
+running camera, not by camera count — see the full writeup in `benchmarks.md` for why,
+and why zero frames were dropped throughout.
+
+**Query API** (`GET /api/events`, Postgres-backed, 20 concurrent virtual users, k6):
+
+| Total requests | Error rate | Throughput | p50 | p95 | p99 |
+|---|---|---|---|---|---|
+| 347,170 | 0.00% | 4,822 req/s | 2.78ms | 5.28ms | 7.3ms |
+
+---
+
+## Design decisions
+
+### Redis Streams vs Kafka
+
+Redis Streams, not Kafka. The real reason is scope-appropriate complexity: Kafka's
+value — partition-level ordering guarantees, log compaction, multi-datacenter
+replication, a separate broker cluster to operate — pays off at a scale and
+organizational size this project doesn't have. Redis Streams gives the two primitives
+this pipeline actually needs (an append-only log, and consumer groups for competing
+consumers with per-message ack/retry) without adding a second piece of infrastructure
+next to the Redis instance already needed for other things. The trade I'm accepting:
+Kafka scales to far more partitions/throughput and has a richer ecosystem (Kafka
+Connect, Streams API, schema registry) — the right call if this needed multiple
+independent consumer applications reading the same topic at very different rates, which
+it doesn't yet.
+
+### Consumer groups and at-least-once delivery
+
+Both stream-consuming services (`inference-worker` on `frames`, `events-service` on
+`detections`) use a Redis consumer group and ack only after the message's side effects
+are fully durable elsewhere — `inference-worker` acks a frame only once its detections
+are published *and* its snapshot is uploaded; `events-service` acks a detection only
+after it's been inserted into Postgres. Acking last, not first, is what makes this
+at-least-once rather than at-most-once: a crash between "did the work" and "acked"
+means the work gets redone by another consumer (via `XAUTOCLAIM`), not lost. The
+cost is possible duplicate delivery, which is why the next decision exists.
+
+### Idempotent writes
+
+Because delivery is at-least-once, `events-service` has to tolerate seeing the same
+`event_id` twice. `EventRepository.insertIfAbsent` is a single
+`INSERT ... ON CONFLICT (id) DO NOTHING`, so a redelivered detection is a no-op insert
+instead of a duplicate row or a race-prone "check then insert." The dashboard is only
+notified over WebSocket when the insert actually added a row, so a redelivery is
+invisible to the UI too.
+
+### Keyset pagination
+
+`GET /api/events` paginates with an opaque cursor encoding `(captured_at, id)` of the
+last row seen, not `OFFSET`/`LIMIT`. `OFFSET 10000` makes Postgres walk and discard
+10,000 rows every time, and rows inserted between two page requests shift everything
+after them — you can skip or repeat rows on a feed that's still being written to.
+Keyset pagination reads `WHERE (captured_at, id) < (?, ?) ORDER BY captured_at DESC, id
+DESC LIMIT ?`, which is a constant-cost index seek at any page depth and is stable under
+concurrent inserts, which matters here because events never stop arriving.
+
+### Index choices
+
+Two indexes, `(camera_id, captured_at DESC)` and `(type, captured_at DESC)`, chosen to
+match the two real filtered-list queries the API actually runs (filter by camera / by
+detection type, newest first) with the sort direction matching `DESC` exactly, so
+Postgres can walk the index in order instead of sorting the result set.
+
+### Dropping frames for backpressure
+
+`ingest-cpp`'s ring buffer drops the *oldest* buffered frame when a camera's capture
+thread outpaces its publisher thread, instead of blocking capture or growing the queue
+unbounded. A several-seconds-stale surveillance frame is worth less than a fresh one for
+this use case, and blocking the capture thread would desync `cv::VideoCapture`'s own
+internal buffering — better to lose an old frame than jam the pipe. This is a
+backpressure policy the ingest stage enforces at the edge; it's a different mechanism
+from the at-least-once guarantee further downstream, which protects frames that *did*
+make it into Redis.
+
+### Java for the events service, C++ for ingest
+
+Covered in [Tech stack](#tech-stack) above — in short, Java/Spring where the logic is
+(idempotency, pagination, REST/WebSocket surface, schema migrations), C++ where the
+constraint is (continuous, many-threaded, latency-sensitive camera I/O).
+
+---
+
+## What I would do next
+
+- **Kafka**, if this needed to scale past one Redis instance's throughput ceiling or
+  support multiple independent consumer applications reading the same event stream at
+  different rates — not needed yet, but the consumer-group abstraction used today would
+  translate directly.
+- **Kubernetes**, to replace Compose's single-host `--scale` with real scheduling,
+  rolling deploys, and per-service resource limits/autoscaling — Compose was the right
+  choice for "one command, one host," not for production placement decisions.
+- **Model batching on GPU**, since the benchmark above shows the real bottleneck is one
+  CPU-bound inference worker already saturated by a single camera — batching frames
+  across cameras onto a GPU, rather than adding more CPU replicas, is the next lever on
+  pipeline latency.
+- **Auth**, on both the REST API and the WebSocket topic — there is currently none, which
+  is fine for a local/demo stack but not for anything internet-facing.
+
+---
+
+## What I built vs. the hackathon team
+
+This project started at **Changethon, IIT Roorkee 2026** as a team hackathon build: the
+multi-model YOLO detection stack (`ai_models/`), the Phase 1 training pipeline (`ml/`),
+and the original "upload a clip → analyze → read a report" dashboard and FastAPI
+backend. That work is real and is still in this repo, documented under
+[AI models & training pipeline](#ai-models--training-pipeline) below.
+
+**Everything in the live pipeline described in this README — the entire
+[Architecture](#architecture) section — I designed and built myself**, independently of
+the hackathon, as a from-scratch rewrite: the C++ ingest service and its ring buffer,
+the Redis Streams contract between producer and consumers, the Java/Spring Boot events
+service (idempotent writes, keyset pagination, REST + WebSocket), the new dashboard
+pages that consume them (live alerts, event history, event detail, camera status,
+stats), the Docker Compose stack wiring all of it together with health checks, the CI
+workflows for all four services, and the k6 load tests behind every number in
+[Benchmarks](#benchmarks).
 
 ---
 
@@ -121,118 +313,33 @@ For the full design, see [docs/MULTI_MODEL_ARCHITECTURE.md](docs/MULTI_MODEL_ARC
 
 ```
 Drishti-gaurd/
-├── dashboard/                  # React 19 + Vite 6 + Tailwind v4 web app  → dashboard/README.md
-│   ├── public/                # favicon, static assets
-│   └── src/
-│       ├── app/
-│       │   ├── layouts/       # RootLayout: sidebar + top bar shell
-│       │   ├── pages/         # one component per route (+ auth/)
-│       │   ├── components/    # brand/ · landing/ · navigation/ · theme/
-│       │   └── hooks/         # useBackendHealth (polls /api/health)
-│       ├── services/          # typed API client
-│       ├── types/ · utils/    # API types and result → UI mapping
-│       └── styles/            # theme tokens + global utilities
-├── inference-worker/           # FastAPI analysis API + stream consumer    → inference-worker/README.md
-│   ├── app/
-│   │   ├── api/routes/        # upload · analyze · files   (upload-api service)
-│   │   ├── services/          # pipeline, detectors, crowd, traffic, risk scoring, timing
-│   │   ├── models/            # Pydantic schemas
-│   │   └── config.py          # settings from .env
-│   ├── stream/                 # Redis Streams consumer    (inference-worker service)
-│   │   ├── config.py · messages.py · storage.py (MinIO/S3) · consumer.py · main.py
-│   ├── ai_models/              # multi-model layer                       → ai_models/README.md
-│   │   ├── MasterDetectionEngine/ # loads models, merges detections, scores threats
-│   │   ├── Model_A_SecurityThreats/   (frozen Phase 1 weights)
-│   │   ├── Model_B_CrowdBehavior/ · Model_C_TrafficMonitoring/ · Model_D_SafetyMonitoring/
-│   │   ├── common/             # dataset registry + downloaders
-│   │   └── scripts/            # dataset audit, B/C/D training pipeline
-│   ├── ml/                     # Phase 1 dataset + training pipeline     → ml/README.md
-│   │   └── config/ · scripts/ · drishti_ml/ · inference/ · api/ · dashboard/ · docker/
-│   ├── scripts/                 # verify_no_frame_loss.py — manual resilience drill
-│   ├── tests/                  # pytest
-│   └── run.py
-├── frame-reader/                # temporary Python frame producer, → ingest-cpp/ later
-├── benchmarks/                 # benchmarks/baseline.py — timing harness, see docs/benchmarks.md
-├── docs/                        # architecture notes, screenshots, benchmarks.md, stream_contract.md
-├── uploads/ · reports/          # runtime output folders (contents git-ignored)
-├── docker-compose.yml           # redis, minio, frame-reader, inference-worker, upload-api, dashboard
-├── .editorconfig                # shared editor formatting rules
-├── .gitattributes                # line-ending + binary rules
-└── .gitignore
+├── ingest-cpp/                  # C++17 camera-ingest service → Redis Stream "frames"
+│   ├── include/ingest/          # ring_buffer.hpp, camera_capture.hpp, video_source.hpp, ...
+│   ├── src/ · tests/            # GoogleTest suite
+│   └── config/cameras.example.json
+├── inference-worker/            # FastAPI analysis API (legacy) + Redis Streams consumer
+│   ├── stream/                  # config.py · messages.py · storage.py (MinIO/S3) · consumer.py · main.py
+│   ├── app/                     # legacy upload/analyze/files API, pipeline, risk scoring
+│   ├── ai_models/                # multi-model layer (hackathon-era)    → ai_models/README.md
+│   └── ml/                       # Phase 1 training pipeline (hackathon-era) → ml/README.md
+├── events-service/              # Java 25 / Spring Boot — consumes "detections", REST + WebSocket
+│   └── src/main/java/com/drishtiguard/events/
+│       ├── consumer/            # DetectionStreamListener (XREADGROUP → upsert → broadcast → XACK)
+│       ├── api/                 # EventController, CameraController, StatsController
+│       ├── service/              # EventService, PageCursor (keyset pagination)
+│       └── repository/          # idempotent SQL (ON CONFLICT ... DO NOTHING)
+├── dashboard/                   # React 19 + Vite 6 + Tailwind v4
+│   └── src/app/pages/pipeline/  # LiveAlertsPage · EventHistoryPage · EventDetailPage · CameraStatusPage · PipelineStatsPage
+├── benchmarks/                  # compare_readers.py, sample_video.mp4 (committed test fixture)
+├── loadtest/                    # k6 scripts: query-api.js, run_pipeline_sweep.sh
+├── docs/                        # architecture.md, benchmarks.md, deploy.md, stream_contract.md, screenshots/
+├── docker-compose.yml            # redis, minio, postgres, ingest-cpp, inference-worker, events-service, upload-api, dashboard
+└── .github/workflows/            # one CI workflow per service
 ```
 
-Each top-level component has its own README with setup details. Generated content is never committed: dependencies, datasets, model weights, training runs, uploads and `.env` files.
-
----
-
-## Getting started
-
-**Prerequisites:** Python 3.10+, Node.js 18+ (with `pnpm` or `npm`), and optionally an NVIDIA GPU with CUDA.
-
-Run the inference worker and the dashboard in two terminals, then open the app:
-
-| URL | What |
-|---|---|
-| http://localhost:5173 | Landing page |
-| http://localhost:5173/app | Dashboard |
-| http://localhost:5173/app/upload | Upload & Analyze |
-| http://127.0.0.1:8000/docs | Interactive API docs (Swagger) |
-
-### Option A — Docker Compose (one command)
-
-```bash
-docker compose up --build
-# or, to run 3 scalable stream-consumer replicas:
-docker compose up --build --scale inference-worker=3
-```
-
-Starts `redis`, `minio`, `frame-reader`, `inference-worker` (the Redis Streams consumer),
-`upload-api` (the Phase 0 FastAPI app, port 8000) and `dashboard` (port 5173) together, on the
-same network. Model weights and data are bind-mounted from `inference-worker/` on the host, so
-anything already set up locally (Phase 1 weights, `.env`) is reused as-is. `frame-reader` needs
-`benchmarks/sample_video.mp4` to exist — run `python benchmarks/baseline.py` once first if it
-doesn't, or point `CAMERAS` in `docker-compose.yml` at a real source.
-
-### Option B — Run natively
-
-#### 1. Inference worker (FastAPI backend)
-
-```bash
-cd inference-worker
-python -m venv .venv
-.venv\Scripts\activate          # macOS/Linux: source .venv/bin/activate
-pip install -r requirements.txt
-copy .env.example .env          # macOS/Linux: cp .env.example .env
-python run.py
-```
-
-#### 2. AI models (once)
-
-Copy the trained Phase 1 weights into Model A. This never overwrites existing weights.
-
-```bash
-python -m ai_models.setup_models
-```
-
-#### 3. Dashboard
-
-```bash
-cd dashboard
-pnpm install      # or: npm install
-pnpm dev          # or: npm run dev
-```
-
-In development, Vite proxies `/api/*` to `http://127.0.0.1:8000` (see `dashboard/vite.config.ts`).
-Under Docker Compose this target is overridden to the `inference-worker` service name via the
-`VITE_API_PROXY_TARGET` env var, since `127.0.0.1` inside the dashboard container means the
-dashboard container itself, not its sibling.
-
-| Script | Purpose |
-|---|---|
-| `pnpm dev` | Dev server with hot reload |
-| `pnpm build` | Production build to `dist/` |
-| `pnpm preview` | Serve the production build locally |
-| `pnpm typecheck` | TypeScript check |
+Each top-level component has its own README with setup details. Generated content is
+never committed: dependencies, datasets, model weights, training runs, uploads and
+`.env` files.
 
 ---
 
@@ -258,6 +365,18 @@ dashboard container itself, not its sibling.
 | `FRAME_SAMPLE_RATE` | `5` | Analyse every N-th frame |
 | `BATCH_SIZE` | `16` | Inference batch size |
 | `SIMULATION_MODE` | `false` | Skip loading YOLO weights (for testing the API/UI without models) |
+| `REDIS_URL` | `redis://localhost:6379` | Used by the stream consumer (`stream/main.py`) |
+| `MINIO_ENDPOINT` / `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` | — | Snapshot upload target for the stream consumer |
+
+### `events-service` (environment variables, see `application.yml`)
+
+| Variable | Default | Description |
+|---|---|---|
+| `DB_URL` / `DB_USER` / `DB_PASSWORD` | — | PostgreSQL connection |
+| `REDIS_URL` | — | Source of the `detections` stream |
+| `MINIO_ENDPOINT` | — | Docker-internal S3 endpoint, used for real GET/PUT |
+| `MINIO_PUBLIC_ENDPOINT` | *(falls back to `MINIO_ENDPOINT`)* | Browser-reachable endpoint used only when generating presigned snapshot URLs |
+| `MINIO_BUCKET` | `drishti-snapshots` | Snapshot bucket |
 
 ### `dashboard/.env`
 
@@ -269,29 +388,40 @@ dashboard container itself, not its sibling.
 
 ## API reference
 
-Base URL: `http://127.0.0.1:8000`
+### events-service — `http://localhost:8081`
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/api/health` | Service health (used by the dashboard's connection indicator) |
-| `POST` | `/api/upload` | Upload a video (`multipart/form-data`, field `file`) and get `upload_id` back |
+| `GET` | `/api/events` | List events, newest first. Query params: `cameraId`, `type`, `from`, `to`, `cursor` (keyset pagination token), `limit` (1-100, default 20) |
+| `GET` | `/api/events/{id}` | One event, including a presigned snapshot URL |
+| `GET` | `/api/cameras` | Camera list with status and last-seen time |
+| `GET` | `/api/stats` | Aggregate counts |
+| `GET` | `/actuator/health` | Service health |
+| WebSocket | `/ws` (STOMP, topic `/topic/alerts`) | Live push of every newly-saved event |
+
+### Legacy upload-api — `http://127.0.0.1:8000`
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/health` | Service health |
+| `POST` | `/api/upload` | Upload a video (`multipart/form-data`, field `file`) |
 | `POST` | `/api/analyze/{upload_id}` | Start background analysis |
-| `GET` | `/api/analyze/{upload_id}/progress` | Poll progress (`status`, `progress`, `current_step`, `message`) |
+| `GET` | `/api/analyze/{upload_id}/progress` | Poll progress |
 | `GET` | `/api/analyze/{upload_id}/results` | Full analysis result JSON |
-| `GET` | `/api/analytics/{upload_id}` | Alias of results |
 | `GET` | `/api/files/videos/{upload_id}` | Stream the uploaded video |
 | `GET` | `/api/files/screenshots/{upload_id}/{filename}` | Event screenshot |
 
 ```bash
-# Example
 curl -F "file=@cctv.mp4" http://127.0.0.1:8000/api/upload
 curl -X POST http://127.0.0.1:8000/api/analyze/<upload_id>
-curl http://127.0.0.1:8000/api/analyze/<upload_id>/progress
+curl "http://localhost:8081/api/events?limit=20"
 ```
 
 ---
 
-## AI models
+## AI models & training pipeline
+
+Built during the hackathon; unchanged by this rewrite except where noted.
 
 | Model | Purpose | Status | Classes / output |
 |---|---|---|---|
@@ -301,36 +431,31 @@ curl http://127.0.0.1:8000/api/analyze/<upload_id>/progress
 | **D: Safety Monitoring** | Fire, smoke, masks | ⏳ Phase 1 class filter | Fire, Smoke, Mask, No_Mask |
 
 - Model A weights live at `ai_models/Model_A_SecurityThreats/weights/best.pt`. **Do not retrain or overwrite them.**
-- To train Models B, C and D once their datasets are ready, run `python ai_models/scripts/audit_datasets.py` and then `python ai_models/scripts/run_bcd_pipeline.py --model all` from the `ml/` virtual environment.
 - Threat priority: Handgun, Rifle, Fire, Accident and Violence are **critical**. Knife, Fighting and Overcrowding are **high**. Smoke and mask violations are **medium**.
+- The Phase 1 training pipeline (`inference-worker/ml/`) is sized for an RTX 3050 6 GB /
+  32 GB RAM / 10 GB dataset cap: `download_all.py` → `prepare_all.py` → `train.py`
+  (YOLO11m, 100 epochs) → `validate.py` → `export.py` (ONNX + TorchScript).
 
-See [ai_models/README.md](ai_models/README.md) for more detail.
+See [ai_models/README.md](inference-worker/ai_models/README.md) and
+[ml/README.md](inference-worker/ml/README.md) for full detail, and
+[docs/MULTI_MODEL_ARCHITECTURE.md](docs/MULTI_MODEL_ARCHITECTURE.md) for how the models
+merge into one threat score.
 
 ---
 
-## Training pipeline (ML)
+## Deployment
 
-The Phase 1 pipeline is sized for an **RTX 3050 6 GB, 32 GB RAM, and a 10 GB dataset cap**.
-
-```powershell
-cd inference-worker/ml
-python -m venv .venv; .venv\Scripts\activate
-pip install -r requirements.txt
-
-python scripts/download_all.py   # SOHAS, Open Images weapons, COCO, RMFD, D-Fire, CrowdHuman, BDD100K, RWF-2000
-python scripts/prepare_all.py    # unify to YOLO format → prepared/drishti_phase1
-python scripts/train.py          # YOLO11m, 100 epochs, imgsz 640, AMP
-python scripts/validate.py       # mAP50 / mAP50-95 / P / R → reports/phase1/metrics.json
-python scripts/export.py         # ONNX + TorchScript
-```
-
-Full details are in [ml/README.md](ml/README.md).
+[docs/deploy.md](docs/deploy.md) walks through deploying the same `docker compose up
+--build` stack to a single AWS EC2 instance with real S3 in place of MinIO, including an
+honest note on which free-tier instance sizes can and can't run real YOLO inference.
 
 ---
 
 ## UI and theme
 
-The interface uses an **"Olive Field"** theme: warm cream surfaces, deep olive accents and soft sage highlights. It aims to feel calm and trustworthy rather than alarming. Red, orange and green are reserved for threat severity, so an alert stands out.
+The interface uses an **"Olive Field"** theme: warm cream surfaces, deep olive accents
+and soft sage highlights, calm rather than alarming — red, orange and green are reserved
+for threat severity so an alert actually stands out.
 
 <table>
   <tr>
@@ -343,39 +468,7 @@ The interface uses an **"Olive Field"** theme: warm cream surfaces, deep olive a
   </tr>
 </table>
 
-### Palette
-
-| Token | Light | Dark | Used for |
-|---|---|---|---|
-| `--background` | `#f6f4ec` | `#14160f` | Page |
-| `--card` | `#fcfbf6` | `#1c1f16` | Cards, sidebar |
-| `--primary` | `#4b5d23` | `#8fa34a` | Primary buttons, badges |
-| `--accent` | `#6b8132` | `#a9bd62` | Charts, highlights |
-| `--secondary` | `#ebecd6` | `#2a3019` | Active nav, soft fills |
-| `--safe` | `#4f7a26` | `#9cc26a` | Safe / low |
-| `--warn` | `#d9772b` | `#f0a15a` | Medium / attention |
-| `--danger` | `#c93a3a` | `#f07c7c` | High / critical |
-
-All tokens are defined in [`dashboard/src/styles/theme.css`](dashboard/src/styles/theme.css). The Tailwind `cyan`, `blue`, `sky` and `indigo` palettes are **remapped to an olive scale**, and `slate` and `gray` are remapped to warm neutrals, so every page shares the theme. You can also use `bg-olive-500`, `text-safe`, `bg-danger-bg` and similar classes directly.
-
-### Dashboard layout
-
-- **Sidebar**: brand mark, grouped navigation (Monitor / Intelligence / System) and a mission card. On mobile it becomes a slide-in drawer.
-- **Top bar**: greeting, a **live backend connection card** that polls `/api/health` every 15 s, a theme toggle and a profile button.
-- **Live Detection Feed**: camera frame with detection boxes, FPS and a rolling confidence sparkline.
-- **Stats row**: total scans, threats detected, safe count and uptime.
-- **Quick Actions**: start a scan, view reports, **export a JSON snapshot** and run a **system check**.
-- **Active Alerts / System Status**: severity-coloured alerts and component health. The status button turns amber when the backend is unreachable.
-
-> The dashboard feed, alerts and counters are **sample data** until live camera streams are connected. Backend connectivity and the system check are real.
-
-### Keyboard shortcuts
-
-| Key | Action |
-|---|---|
-| `Tab` | Open the radial module wheel (quick page switcher) |
-| `S` | Toggle the module deck at the bottom |
-| Theme button | Switch between light and dark (saved in `localStorage`) |
+All tokens are defined in [`dashboard/src/styles/theme.css`](dashboard/src/styles/theme.css).
 
 ---
 
@@ -383,10 +476,11 @@ All tokens are defined in [`dashboard/src/styles/theme.css`](dashboard/src/style
 
 | Symptom | Fix |
 |---|---|
-| Top bar shows **Backend Offline** | Start the API (`python inference-worker/run.py`) and check that http://127.0.0.1:8000/api/health returns `{"status":"ok"}` |
+| Dashboard shows **Backend Offline** | Check `GET /api/health` (upload-api, :8000) and `GET /actuator/health` (events-service, :8081) |
+| `events-service` unhealthy for ~90s after `docker compose up` | Expected — JVM boot + Flyway migration under load has been observed up to ~90s; health check `start_period` is 100s |
+| No live alerts arriving on the dashboard | Confirm `ingest-cpp` is publishing (`docker compose logs ingest-cpp`) and that `inference-worker` is consuming (`XINFO GROUPS frames` should show low `lag`) |
 | CORS errors in the browser | Add your frontend origin to `CORS_ORIGINS` in `inference-worker/.env` |
 | `CUDA out of memory` | Lower `BATCH_SIZE`, or set `DEVICE=cpu` / `USE_GPU=false` |
-| No weapons detected | Keep `ENABLE_WEAPON_SCAN=true` and check that `WEAPON_WORLD_MODEL` downloaded |
 | Model A weights missing | Run `python -m ai_models.setup_models` after Phase 1 training |
 | Testing the API/UI without model weights | Set `SIMULATION_MODE=true` in `inference-worker/.env` |
 

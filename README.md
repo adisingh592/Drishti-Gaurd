@@ -47,6 +47,7 @@ production.
 - [Design decisions](#design-decisions)
 - [What I would do next](#what-i-would-do-next)
 - [What I built vs. the hackathon team](#what-i-built-vs-the-hackathon-team)
+- [Limitations](#limitations)
 - [Repository layout](#repository-layout)
 - [Configuration](#configuration)
 - [API reference](#api-reference)
@@ -113,7 +114,7 @@ the new live pipeline, not instead of it.
 | Component | Language / framework | Why this one |
 |---|---|---|
 | `ingest-cpp` | C++17, OpenCV, hiredis via redis-plus-plus, GoogleTest | Camera capture is CPU- and memory-bound, latency-sensitive work with many threads running continuously — exactly what C++ is for. It also forced a real backpressure decision (the ring buffer) that a GC'd language would have let me avoid thinking about. |
-| `inference-worker` | Python, Ultralytics YOLO11, redis-py | The model ecosystem (YOLO, OpenCV, the whole training pipeline) is Python-first; rewriting the inference stage in another language would mean losing that ecosystem for no benefit, since this stage is GPU-bound, not Python-interpreter-bound. |
+| `inference-worker` | Python, Ultralytics YOLO11, redis-py | The model ecosystem (YOLO, OpenCV, the whole training pipeline) is Python-first; rewriting the inference stage in another language would mean losing that ecosystem for little benefit, since CNN inference is accelerator/compute-bound work, not interpreter-speed-bound. In this project's measured runs (see [Benchmarks](#benchmarks)) it ran on CPU and was the pipeline's CPU bottleneck — a GPU is the next lever, not something already in use here. |
 | `events-service` | Java 25, Spring Boot 3.5 (Data JPA, Data Redis, WebSocket, Validation, Actuator), PostgreSQL, Flyway | This is the stage with the most business logic — idempotent writes, keyset pagination, REST + WebSocket fan-out, schema migrations. A typed, statically-checked, batteries-included framework earns its weight here more than at the ingest or inference edges. |
 | `dashboard` | React 19, Vite 6, TypeScript, Tailwind v4, `@stomp/stompjs` | STOMP-over-WebSocket client plus a REST client, in a UI with several independent live-updating views — React's component model and TypeScript's types across the API boundary keep that manageable. |
 | Transport | Redis 7 Streams | See [Redis Streams vs Kafka](#redis-streams-vs-kafka) below. |
@@ -160,42 +161,40 @@ Running each service natively (without Docker) is documented in its own README:
 
 ## Benchmarks
 
-Full methodology, environment notes and every number below are in
-[docs/benchmarks.md](docs/benchmarks.md) — nothing here is estimated, all of it came
-from actually running the code.
+Full methodology and every number below are in [docs/benchmarks.md](docs/benchmarks.md)
+— nothing here is estimated, all of it came from actually running the code. **All rows
+below ran on one shared WSL2 VM (20 logical CPUs), every service on the same host,
+CPU-only inference, one `inference-worker` replica**, unless a row says otherwise — see
+[Limitations](#limitations) for what that hardware choice means for the numbers.
 
-**Ingest stage, baseline (Python) vs final (C++), 1 camera stream:**
+### Results
 
-| | Python `frame-reader` (hackathon baseline) | `ingest-cpp` (final) | Change |
-|---|---|---|---|
-| Avg CPU % | 5.4 | 3.5 | **-35%** |
-| Max RSS (MB) | 175.2 | 99.9 | **-43%** |
-| Achieved fps/stream (target 10) | 9.30 | 9.85 | closer to target |
+| Result | Hardware / conditions | Outcome |
+|---|---|---|
+| Ingest CPU usage, 1 stream | Python `frame-reader` vs `ingest-cpp`, same host, same video | 5.4% → 3.5% (**-35%**) |
+| Ingest peak memory, 1 stream | Same as above | 175.2MB → 99.9MB (**-43%**) |
+| Ingest achieved fps/stream (target 10) | Same as above | 9.30 → 9.85 |
+| End-to-end pipeline latency, 1 simulated camera | **Single shared CPU-only host**, 1 `inference-worker` replica, real YOLO inference | p50 25.1s, p95 32.9s, 0 frames dropped |
+| End-to-end pipeline latency, 16 simulated cameras | Same single-host, CPU-only, 1-replica conditions | p50 17.8s, p95 28.8s, 0 frames dropped |
+| End-to-end pipeline latency, 16 simulated cameras (different hardware) | **4x NVIDIA RTX 3050, one per machine**, 4 `inference-worker` replicas, no frame sampling — *logs not saved, re-run planned* | p95 0.9-1.3s across runs |
+| Query API throughput (`GET /api/events?limit=20`, unfiltered) | 20 concurrent VUs, k6, ~4,100 events in Postgres | 347,170 requests, 0.00% errors, 4,822 req/s, p95 5.28ms |
+| Same query, at realistic scale | 20 concurrent VUs, k6, 104,257 events in Postgres | 12,825 requests, 0.00% errors, 177 req/s, p95 124.27ms |
+| Filtered query, index impact | `EXPLAIN ANALYZE`, 104,257 events, `WHERE camera_id = 'cam1' ORDER BY captured_at DESC LIMIT 20` | 9.109ms (no index) → 0.090ms (with index), **~101x faster** |
+| Frame loss on worker crash | 60 frames published, 3 real `stream.main` workers, worker-1 hard-killed mid-stream, single run | 60/60 delivered, 0 lost |
 
-The gap widens with more concurrent streams — at 8 streams, CPU is 24.0% (Python) vs
-23.9% (C++) but RSS is 344.9 MB vs 268.5 MB, a 22% reduction. Per-frame latency through
-the ingest stage alone is a few ms higher for `ingest-cpp` (2.7-7.1ms avg vs 0.7-4.4ms
-for Python) — a real, measured trade-off, not hidden — but negligible next to the
-end-to-end pipeline latency below, and the resource savings are what let more camera
-streams run on the same box.
-
-**End-to-end pipeline latency** (`ingest-cpp` → `inference-worker` → `events-service` →
-WebSocket), one `inference-worker` replica, real YOLO inference, 1-16 simulated cameras:
-
-| Simulated cameras | p50 latency | p95 latency | Frames dropped |
-|---|---|---|---|
-| 1 | 25.1s | 32.9s | 0 |
-| 16 | 17.8s | 28.8s | 0 |
-
-Latency is dominated by one CPU-bound inference worker already near-saturated by a real
-running camera, not by camera count — see the full writeup in `benchmarks.md` for why,
-and why zero frames were dropped throughout.
-
-**Query API** (`GET /api/events`, Postgres-backed, 20 concurrent virtual users, k6):
-
-| Total requests | Error rate | Throughput | p50 | p95 | p99 |
-|---|---|---|---|---|---|
-| 347,170 | 0.00% | 4,822 req/s | 2.78ms | 5.28ms | 7.3ms |
+The gap between the ingest-stage CPU/memory numbers and the single-host pipeline
+latency is deliberate, not a typo: `ingest-cpp` itself is fast and cheap, but that
+pipeline run's latency is dominated by one CPU-bound `inference-worker` instance
+already near-saturated by a single real camera running continuously throughout
+testing — camera count barely moves the number, because the bottleneck isn't ingest or
+camera count, it's inference throughput on CPU. **That 28.8s number and the 0.9-1.3s GPU
+number are two different hardware configurations, not conflicting measurements of the
+same thing** — see [Multi-machine GPU run](docs/benchmarks.md#multi-machine-gpu-run) in
+`docs/benchmarks.md` for the full hardware/methodology writeup and why the GPU run's
+raw logs weren't kept. The unfiltered-query regression (4,822 → 177 req/s) is a genuine
+finding, not a measurement error: neither existing Postgres index helps a query with no
+filter, so it falls back to a full table scan once the table is large — see
+`docs/benchmarks.md` for the full `EXPLAIN ANALYZE` breakdown.
 
 ---
 
@@ -306,6 +305,36 @@ pages that consume them (live alerts, event history, event detail, camera status
 stats), the Docker Compose stack wiring all of it together with health checks, the CI
 workflows for all four services, and the k6 load tests behind every number in
 [Benchmarks](#benchmarks).
+
+---
+
+## Limitations
+
+Said plainly, so nothing above is read as more conclusive than it is:
+
+- **The worker-crash resilience result is a single run.** 60 frames, one kill, 0 lost —
+  a real result, but one run. It demonstrates the recovery mechanism works, not that it
+  always will under every timing and load condition; it hasn't been repeated across
+  multiple runs or at higher camera counts.
+- **Detection accuracy (mAP50 = 0.364) was trained and measured by my hackathon
+  teammates**, not by me, as part of the original Phase 1 pipeline — see
+  [What I built vs. the hackathon team](#what-i-built-vs-the-hackathon-team). I didn't
+  retrain or revalidate Model A.
+- **The Docker Compose stack has not been tested on a fresh machine** — every run in
+  this README and in `docs/benchmarks.md` happened on the same development machine,
+  which already had model weights, images and volumes in place. A true clean-clone
+  `docker compose up --build` on different hardware may surface issues this testing
+  wouldn't catch.
+- **All load-tested workers ran on a local network.** The CPU baseline ran on one
+  shared host; the GPU run used separate machines, but still on the same local network
+  — none of this measures real cross-region or cloud network latency, which a
+  genuinely distributed deployment would add.
+- **Multi-machine GPU result (0.9-1.3s p95) was measured on college lab hardware
+  without saved raw logs.** The number is real — observed directly during the run —
+  but there's no committed log to re-derive it from, unlike every other number in this
+  README. A re-run with `benchmarks/gpu_run.sh`, which saves full raw output and
+  machine info, is planned; see
+  [Multi-machine GPU run](docs/benchmarks.md#multi-machine-gpu-run) for details.
 
 ---
 

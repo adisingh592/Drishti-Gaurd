@@ -143,6 +143,20 @@ inference-worker/ml/reports/*
 # ...except the real test fixture VideoSourceTest needs on every checkout, CI included
 !benchmarks/sample_video.mp4
 
+# Ad-hoc k6 summary exports from one-off/scale-variant runs (e.g. a manual
+# 100K-event test). loadtest/query-api-summary.json is the one canonical,
+# intentionally-committed baseline and is unaffected by this ignore.
+loadtest/*-summary.json
+!loadtest/query-api-summary.json
+
+# Raw benchmark output directories gpu_run.sh (and similar scripts) generate —
+# committed deliberately, per-run, when a run's logs are worth keeping, not by
+# default on every local run.
+benchmarks/results/
+
+# Personal interview-prep material, not project documentation.
+docs/interview_questions.pdf
+
 # ------------------------------------------------------------------------------
 # Logs & temp files
 # ------------------------------------------------------------------------------
